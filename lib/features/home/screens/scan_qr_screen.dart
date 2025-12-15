@@ -70,6 +70,8 @@ class _ScanQRScreenState extends ConsumerState<ScanQRScreen> {
     IconData icon,
     Color color,
   ) {
+    if (!mounted) return; // FIX: Check mounted before using context
+
     showDialog(
       context: context,
       builder: (context) => AlertDialog(
@@ -194,6 +196,8 @@ class _ScanQRScreenState extends ConsumerState<ScanQRScreen> {
         return;
       }
 
+      if (!mounted) return; // FIX: Check mounted before showing dialog
+
       // Show fingerprint verification dialog
       final confirmed = await showDialog<bool>(
         context: context,
@@ -272,7 +276,7 @@ class _ScanQRScreenState extends ConsumerState<ScanQRScreen> {
       // Join the room
       await ref.read(joinRoomProvider)(roomId, roomKey);
 
-      if (!mounted) return;
+      if (!mounted) return; // FIX: Check mounted before showing dialog
 
       // Success! Show success dialog
       await showDialog(
@@ -301,7 +305,7 @@ class _ScanQRScreenState extends ConsumerState<ScanQRScreen> {
         Navigator.pop(context);
       }
     } catch (e) {
-      if (!mounted) return;
+      if (!mounted) return; // FIX: Check mounted before showing error
       final (title, message, icon, color) = _getFriendlyError(e.toString());
       _showErrorDialog(title, message, icon, color);
       setState(() => _isProcessing = false);
@@ -348,7 +352,10 @@ class _ScanQRScreenState extends ConsumerState<ScanQRScreen> {
                 gradient: LinearGradient(
                   begin: Alignment.bottomCenter,
                   end: Alignment.topCenter,
-                  colors: [Colors.black.withOpacity(0.8), Colors.transparent],
+                  colors: [
+                    Colors.black.withValues(alpha: 0.8), // FIX: Use withValues
+                    Colors.transparent,
+                  ],
                 ),
               ),
               child: Column(

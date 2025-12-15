@@ -7,6 +7,7 @@ import '../providers/room_providers.dart';
 import '../widgets/create_room_dialog.dart';
 import '../../chat/screens/chat_screen.dart';
 import 'scan_qr_screen.dart';
+import '../../profile/screens/profile_screen.dart';
 
 class HomeScreen extends ConsumerWidget {
   const HomeScreen({super.key});
@@ -31,8 +32,9 @@ class HomeScreen extends ConsumerWidget {
             icon: const Icon(Icons.person_outline),
             tooltip: 'Profile',
             onPressed: () {
-              ScaffoldMessenger.of(context).showSnackBar(
-                const SnackBar(content: Text('Profile screen coming soon')),
+              Navigator.push(
+                context,
+                MaterialPageRoute(builder: (context) => const ProfileScreen()),
               );
             },
           ),
