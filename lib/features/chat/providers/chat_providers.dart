@@ -3,7 +3,44 @@ import 'package:flutter_chat_core/flutter_chat_core.dart' as core;
 import '../../../core/providers/providers.dart';
 import '../../../models/message.dart' as app_models;
 
-/// Provider for fetching user profiles in a room
+/// Provider for fetching user profiles for ALL message authors in a room
+/// (including users who are no longer participants)
+final messageAuthorProfilesProvider =
+    FutureProvider.family<Map<String, core.User>, String>((ref, roomId) async {
+      final supabase = ref.watch(supabaseClientProvider);
+
+      // Get all unique author IDs from messages in this room
+      final messagesData = await supabase
+          .from('messages')
+          .select('user_id')
+          .eq('room_id', roomId);
+
+      final authorIds = (messagesData as List)
+          .map((m) => m['user_id'] as String)
+          .toSet() // Remove duplicates
+          .toList();
+
+      if (authorIds.isEmpty) return {};
+
+      // Fetch profiles for all authors
+      final profilesData = await supabase
+          .from('profiles')
+          .select('id, username, avatar_url')
+          .inFilter('id', authorIds);
+
+      final profiles = <String, core.User>{};
+      for (final profileData in profilesData as List) {
+        profiles[profileData['id']] = core.User(
+          id: profileData['id'],
+          name: profileData['username'] ?? 'Unknown User',
+          imageSource: profileData['avatar_url'],
+        );
+      }
+
+      return profiles;
+    });
+
+/// Provider for fetching current room participants (for Room Info screen)
 final roomUserProfilesProvider =
     FutureProvider.family<Map<String, core.User>, String>((ref, roomId) async {
       final dbService = ref.watch(databaseServiceProvider);
@@ -11,10 +48,12 @@ final roomUserProfilesProvider =
 
       final profiles = <String, core.User>{};
       for (final participant in participants) {
+        final profileData = participant['profiles'] as Map<String, dynamic>?;
+
         profiles[participant['user_id']] = core.User(
           id: participant['user_id'],
-          name: participant['username'] ?? 'Unknown',
-          imageSource: participant['avatar_url'],
+          name: profileData?['username'] ?? 'Unknown User',
+          imageSource: profileData?['avatar_url'],
         );
       }
 
@@ -26,7 +65,6 @@ final chatControllerProvider =
     Provider.family<core.InMemoryChatController, String>((ref, roomId) {
       final controller = core.InMemoryChatController();
 
-      // Dispose when provider is destroyed
       ref.onDispose(() {
         controller.dispose();
       });
@@ -43,13 +81,11 @@ final messageListenerProvider = StreamProvider.family<void, String>((
   final encryptionService = ref.watch(encryptionServiceProvider);
   final chatController = ref.watch(chatControllerProvider(roomId));
 
-  // Get the room key for decryption
   final roomKey = await dbService.getRoomKey(roomId);
   if (roomKey == null) {
     throw Exception('Room key not found - cannot decrypt messages');
   }
 
-  // Stream messages from database
   await for (final messagesData in dbService.watchRoomMessages(roomId)) {
     final decryptedMessages = <core.Message>[];
 
@@ -57,13 +93,11 @@ final messageListenerProvider = StreamProvider.family<void, String>((
       try {
         final message = app_models.Message.fromJson(messageData);
 
-        // Decrypt the message content
         final decryptedContent = encryptionService.decryptMessage(
           message.content,
           roomKey,
         );
 
-        // Convert to flutter_chat_core format
         decryptedMessages.add(
           core.TextMessage(
             id: message.id,
@@ -73,22 +107,19 @@ final messageListenerProvider = StreamProvider.family<void, String>((
           ),
         );
       } catch (e) {
-        // Skip messages that fail to decrypt
         print('Failed to decrypt message: $e');
       }
     }
 
-    // Sort by timestamp (oldest first, ChatController expects this)
     decryptedMessages.sort((a, b) {
       final aTime = a.createdAt ?? DateTime.fromMillisecondsSinceEpoch(0);
       final bTime = b.createdAt ?? DateTime.fromMillisecondsSinceEpoch(0);
       return aTime.compareTo(bTime);
     });
 
-    // Update the ChatController
     await chatController.setMessages(decryptedMessages);
 
-    yield null; // Just signal that update happened
+    yield null;
   }
 });
 
@@ -99,19 +130,16 @@ final sendMessageProvider =
         final dbService = ref.read(databaseServiceProvider);
         final encryptionService = ref.read(encryptionServiceProvider);
 
-        // Get the room key for encryption
         final roomKey = await dbService.getRoomKey(roomId);
         if (roomKey == null) {
           throw Exception('Room key not found - cannot encrypt message');
         }
 
-        // Encrypt the message
         final encryptedContent = encryptionService.encryptMessage(
           messageText,
           roomKey,
         );
 
-        // Send to database
         await dbService.sendMessage(
           roomId: roomId,
           encryptedContent: encryptedContent,
