@@ -15,7 +15,6 @@ class DatabaseService {
   // ==================== ROOMS ====================
 
   /// Create a new room atomically (Safe from network errors)
-  /// Uses Postgres function to create room + add creator in one transaction
   Future<Map<String, dynamic>> createRoom({
     required String name,
     required String roomKey,
@@ -23,17 +22,14 @@ class DatabaseService {
     if (currentUserId == null) throw Exception('User not authenticated');
 
     try {
-      // Get master key to encrypt room key before storing
       final masterKey = await _secureStorage.getMasterKey(currentUserId!);
       if (masterKey == null) throw Exception('Master key not found');
 
-      // Encrypt the room key with user's master key
       final encryptedRoomKey = _encryptionService.encryptRoomKey(
         roomKey,
         masterKey,
       );
 
-      // Calls the atomic Postgres function to prevent ghost rooms
       final response = await _supabase.rpc(
         'create_room_atomic',
         params: {'room_name': name, 'encrypted_room_key': encryptedRoomKey},
@@ -55,10 +51,9 @@ class DatabaseService {
 
       final response = await _supabase
           .from('room_participants')
-          .select('room_id, room_key, rooms(*)')
+          .select('room_id, room_key, rooms(id, name, created_by, created_at)')
           .eq('user_id', currentUserId!);
 
-      // Cast to List<Map<String, dynamic>> and decrypt room keys
       return (response as List).map((item) {
         final roomData = item['rooms'] as Map<String, dynamic>;
         final encryptedRoomKey = item['room_key'] as String;
@@ -69,7 +64,6 @@ class DatabaseService {
             masterKey,
           );
 
-          // Remove unnecessary cast - spread operator already creates Map<String, dynamic>
           return {...roomData, 'roomKey': decryptedRoomKey};
         } catch (e) {
           throw Exception('Failed to decrypt room key: $e');
@@ -95,7 +89,7 @@ class DatabaseService {
     }
   }
 
-  /// Delete a room (only creator should be able to do this via RLS)
+  /// Delete a room (only creator can do this via RLS)
   Future<void> deleteRoom(String roomId) async {
     try {
       await _supabase.from('rooms').delete().eq('id', roomId);
@@ -113,11 +107,9 @@ class DatabaseService {
     required String roomKey,
   }) async {
     try {
-      // Get master key to encrypt room key before storing
       final masterKey = await _secureStorage.getMasterKey(currentUserId!);
       if (masterKey == null) throw Exception('Master key not found');
 
-      // Encrypt the room key with user's master key
       final encryptedRoomKey = _encryptionService.encryptRoomKey(
         roomKey,
         masterKey,
@@ -138,7 +130,6 @@ class DatabaseService {
     if (currentUserId == null) throw Exception('User not authenticated');
 
     try {
-      // Get encrypted room key from database
       final response = await _supabase
           .from('room_participants')
           .select('room_key')
@@ -148,7 +139,6 @@ class DatabaseService {
 
       if (response == null || response['room_key'] == null) return null;
 
-      // Decrypt with master key
       final masterKey = await _secureStorage.getMasterKey(currentUserId!);
       if (masterKey == null) throw Exception('Master key not found');
 
@@ -162,12 +152,36 @@ class DatabaseService {
   /// Get all participants in a room
   Future<List<Map<String, dynamic>>> getRoomParticipants(String roomId) async {
     try {
-      final response = await _supabase
+      final participantData = await _supabase
           .from('room_participants')
-          .select('user_id, profiles(username, avatar_url)')
+          .select('user_id')
           .eq('room_id', roomId);
 
-      return List<Map<String, dynamic>>.from(response);
+      final userIds = (participantData as List)
+          .map((p) => p['user_id'] as String)
+          .toList();
+
+      if (userIds.isEmpty) return [];
+
+      final profilesData = await _supabase
+          .from('profiles')
+          .select('id, username, avatar_url')
+          .inFilter('id', userIds);
+
+      return userIds.map((userId) {
+        final profile = (profilesData as List).firstWhere(
+          (p) => p['id'] == userId,
+          orElse: () => {'id': userId, 'username': null, 'avatar_url': null},
+        );
+
+        return {
+          'user_id': userId,
+          'profiles': {
+            'username': profile['username'],
+            'avatar_url': profile['avatar_url'],
+          },
+        };
+      }).toList();
     } catch (e) {
       throw Exception('Failed to fetch participants: $e');
     }
@@ -185,6 +199,19 @@ class DatabaseService {
           .eq('user_id', currentUserId!);
     } catch (e) {
       throw Exception('Failed to leave room: $e');
+    }
+  }
+
+  /// Kick a user from a room (owner only via RLS)
+  Future<void> kickUser(String roomId, String userId) async {
+    try {
+      await _supabase
+          .from('room_participants')
+          .delete()
+          .eq('room_id', roomId)
+          .eq('user_id', userId);
+    } catch (e) {
+      throw Exception('Failed to kick user: $e');
     }
   }
 
@@ -231,15 +258,14 @@ class DatabaseService {
     }
   }
 
-  /// Listen to new messages in a room (Realtime)
+  /// Listen to new messages in a room (Realtime with DELETE events)
   Stream<List<Map<String, dynamic>>> watchRoomMessages(String roomId) {
     return _supabase
         .from('messages')
-        .stream(primaryKey: ['id'])
+        .stream(primaryKey: ['id']) // Enable DELETE event tracking
         .eq('room_id', roomId)
         .order('created_at')
         .asyncMap((messages) async {
-          // Fetch user profiles for all messages
           final userIds = messages.map((m) => m['user_id'] as String).toSet();
 
           final profilesResponse = await _supabase
@@ -247,13 +273,11 @@ class DatabaseService {
               .select('id, username, avatar_url')
               .inFilter('id', userIds.toList());
 
-          // Create a map of userId -> profile
           final profileMap = <String, Map<String, dynamic>>{};
           for (final profile in profilesResponse) {
             profileMap[profile['id']] = profile;
           }
 
-          // Merge profile data into messages
           return messages.map((message) {
             final userId = message['user_id'] as String;
             final profile = profileMap[userId];
