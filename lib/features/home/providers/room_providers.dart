@@ -11,6 +11,7 @@ final userRoomsProvider = FutureProvider<List<Room>>((ref) async {
     return Room.fromJson({
       'id': data['id'],
       'name': data['name'],
+      'created_by': data['created_by'], // ADD THIS
       'created_at': data['created_at'],
       'room_key': data['roomKey'],
     });
@@ -23,13 +24,9 @@ final createRoomProvider = Provider((ref) {
     final dbService = ref.read(databaseServiceProvider);
     final encryptionService = ref.read(encryptionServiceProvider);
 
-    // Generate encryption key for this room
     final roomKey = encryptionService.generateAESKey();
-
-    // Create room and add creator as participant
     await dbService.createRoom(name: roomName, roomKey: roomKey);
 
-    // Refresh the rooms list
     ref.invalidate(userRoomsProvider);
   };
 });
@@ -42,14 +39,12 @@ final joinRoomProvider = Provider((ref) {
 
     if (userId == null) throw Exception('User not authenticated');
 
-    // Add user as participant with the shared room key
     await dbService.addParticipant(
       roomId: roomId,
       userId: userId,
       roomKey: roomKey,
     );
 
-    // Refresh the rooms list
     ref.invalidate(userRoomsProvider);
   };
 });
